@@ -261,6 +261,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     name: &'static str,
     /// Whether the user went to an item since they last typed
     browsing: bool,
+    /// Where the items were last drawn
+    list_area: Rect,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
 
@@ -394,6 +396,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             show_preview: true,
             name: "Picker",
             browsing: false,
+            list_area: Rect::default(),
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
@@ -773,7 +776,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // -- Render the contents:
         // subtract area of prompt from top
         let inner = inner.clip_top(2);
-        let rows = inner.height.saturating_sub(self.header_height()) as u32;
+        self.list_area = inner.clip_top(self.header_height());
+        let rows = self.list_area.height as u32;
         let offset = self.cursor - (self.cursor % std::cmp::max(1, rows));
         let cursor = self.cursor.saturating_sub(offset);
         let end = offset
@@ -1244,7 +1248,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
     }
 
     fn describe(&self, editor: &Editor) -> Option<super::semantics::Described> {
-        use super::semantics::{option, status, Described};
+        use super::semantics::{option, row_bounds, status, Described};
         use osc508::{Element, Role};
         let mut field = self
             .prompt
@@ -1261,8 +1265,8 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
         let children: Vec<_> = snapshot
             .matched_items(offset..(offset + rows).min(matched))
             .enumerate()
-            .map(|(row, item)| {
-                let row = offset as usize + row;
+            .map(|(line, item)| {
+                let row = offset as usize + line;
                 let label = self.item_label(item.data);
                 option(
                     format!("picker:{label}"),
@@ -1270,6 +1274,7 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                     row == self.cursor as usize,
                     row,
                     matched as usize,
+                    row_bounds(self.list_area, line),
                 )
             })
             .collect();

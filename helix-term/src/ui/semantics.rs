@@ -5,8 +5,10 @@
 use std::{collections::HashMap, ops::Range};
 
 use helix_core::{Rope, RopeSlice, Transaction};
-use helix_view::{doc_mut, document::Mode, view_mut, Document, DocumentId, Editor, View, ViewId};
-use osc508::{Action, ActionKind, ActionName, Element, Live, Role, Selection};
+use helix_view::{
+    doc_mut, document::Mode, graphics::Rect, view_mut, Document, DocumentId, Editor, View, ViewId,
+};
+use osc508::{Action, ActionKind, ActionName, Bounds, Element, Live, Role, Selection};
 
 /// The most text the protocol takes in one element, in bytes.
 const MAX_VALUE: usize = 16 * 1024;
@@ -19,8 +21,32 @@ pub struct Described {
     pub focus: Option<String>,
 }
 
-pub fn option(key: String, label: String, selected: bool, pos: usize, size: usize) -> Element {
+/// Where an element was drawn, unless it wasn't.
+pub fn bounds(area: Rect) -> Option<Bounds> {
+    (area.area() > 0).then_some(Bounds {
+        col: area.x,
+        row: area.y,
+        cols: area.width,
+        rows: area.height,
+    })
+}
+
+/// The row of a list that was drawn in `area`, counted from the first one on screen.
+pub fn row_bounds(area: Rect, row: usize) -> Option<Bounds> {
+    let row = u16::try_from(row).ok().filter(|row| *row < area.height)?;
+    bounds(area.clip_top(row).with_height(1))
+}
+
+pub fn option(
+    key: String,
+    label: String,
+    selected: bool,
+    pos: usize,
+    size: usize,
+    bounds: Option<Bounds>,
+) -> Element {
     Element {
+        bounds,
         label: Some(label),
         selected: Some(selected),
         pos: Some(pos + 1),
@@ -132,6 +158,7 @@ impl Texts {
             description: Some(description),
             value: Some(value),
             selection: Some(selection),
+            bounds: bounds(view.inner_area(doc)),
             actions,
             ..Element::new(Role::Textbox, key(view.id))
         }
@@ -222,6 +249,15 @@ mod tests {
         let chars = sent_chars(text.slice(..), first, last, cursor);
         assert!(text.slice(chars.clone()).len_bytes() <= MAX_VALUE);
         chars
+    }
+
+    #[test]
+    fn rows_are_where_they_were_drawn() {
+        let row = |row| row_bounds(Rect::new(2, 3, 20, 2), row).map(|at| (at.col, at.row, at.cols));
+        assert_eq!(row(0), Some((2, 3, 20)));
+        assert_eq!(row(1), Some((2, 4, 20)));
+        assert_eq!(row(2), None);
+        assert_eq!(bounds(Rect::default()), None);
     }
 
     #[test]
