@@ -79,6 +79,8 @@ pub struct Application {
     lsp_progress: LspProgressMap,
 
     theme_mode: Option<theme::Mode>,
+    /// Tells the terminal what's on screen, for assistive technology.
+    osc508: Option<osc508::Client>,
 }
 
 #[cfg(feature = "integration")]
@@ -253,6 +255,7 @@ impl Application {
             jobs,
             lsp_progress: LspProgressMap::new(),
             theme_mode,
+            osc508: None,
         };
 
         Ok(app)
@@ -289,6 +292,12 @@ impl Application {
 
         let pos = pos.map(|pos| (pos.col as u16, pos.row as u16));
         self.terminal.draw(pos, kind).unwrap();
+
+        if let Some(client) = self.osc508.as_ref().filter(|client| client.wanted()) {
+            if let Err(err) = client.publish(&self.compositor.describe(&self.editor)) {
+                log::error!("Failed to describe the screen to the terminal: {err}");
+            }
+        }
     }
 
     pub async fn event_loop<S>(&mut self, input_stream: &mut S)
@@ -515,6 +524,9 @@ impl Application {
     pub async fn handle_signals(&mut self, signal: i32) -> bool {
         match signal {
             signal::SIGTSTP => {
+                if let Some(client) = &self.osc508 {
+                    client.suspend();
+                }
                 self.restore_term().unwrap();
 
                 // SAFETY:
@@ -555,6 +567,10 @@ impl Application {
                     }
                 }
 
+                if let Some(client) = &self.osc508 {
+                    client.resume();
+                }
+
                 // redraw the terminal
                 let area = self.terminal.size();
                 self.compositor.resize(area);
@@ -567,6 +583,7 @@ impl Application {
                 self.render().await;
             }
             signal::SIGTERM | signal::SIGINT => {
+                self.osc508 = None;
                 self.restore_term().unwrap();
                 return false;
             }
@@ -764,6 +781,16 @@ impl Application {
                 kind: crossterm::event::KeyEventKind::Release,
                 ..
             }) => false,
+            #[cfg(not(windows))]
+            termina::Event::Unknown(sequence) => self.osc508.as_ref().is_some_and(|client| {
+                let wanted = client.wanted();
+                client.feed(&sequence);
+                let mut redraw = client.wanted() && !wanted;
+                for action in client.drain_actions() {
+                    redraw |= self.compositor.act(&action, &mut cx);
+                }
+                redraw
+            }),
             #[cfg(not(windows))]
             event if event.is_escape() => false,
             event => self.compositor.handle_event(&event.into(), &mut cx),
@@ -1291,6 +1318,7 @@ impl Application {
         termina::EventStream::new(reader, |event| {
             // Accept either non-escape sequences or theme mode updates.
             !event.is_escape()
+                || matches!(event, termina::Event::Unknown(_))
                 || matches!(
                     event,
                     termina::Event::Csi(csi::Csi::Mode(csi::Mode::ReportTheme(_)))
@@ -1329,11 +1357,17 @@ impl Application {
         S: Stream<Item = std::io::Result<TerminalEvent>> + Unpin,
     {
         self.terminal.claim()?;
+        // Not on Windows, where crossterm reads the terminal's answer as typed text.
+        #[cfg(not(windows))]
+        {
+            self.osc508 = Some(osc508::Client::start("Helix"));
+        }
 
         self.event_loop(input_stream).await;
 
         let close_errs = self.close().await;
 
+        self.osc508 = None;
         self.restore_term()?;
 
         for err in close_errs {

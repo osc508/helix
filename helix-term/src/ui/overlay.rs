@@ -79,6 +79,14 @@ impl<T: Component + 'static> Component for Overlay<T> {
         self.content.cursor(dimensions, ctx)
     }
 
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        self.content.act(action, cx)
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<crate::ui::semantics::Described> {
+        self.content.describe(editor)
+    }
+
     fn id(&self) -> Option<&'static str> {
         self.content.id()
     }

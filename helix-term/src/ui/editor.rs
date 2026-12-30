@@ -44,6 +44,8 @@ pub struct EditorView {
     spinners: ProgressSpinners,
     /// Tracks if the terminal window is focused by reaction to terminal focus events
     terminal_focused: bool,
+    /// The text that assistive technology has
+    texts: std::cell::RefCell<super::semantics::Texts>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +69,7 @@ impl EditorView {
             completion: None,
             spinners: ProgressSpinners::default(),
             terminal_focused: true,
+            texts: Default::default(),
         }
     }
 
@@ -1453,6 +1456,63 @@ impl EditorView {
 }
 
 impl Component for EditorView {
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        if action.key.starts_with("menu:") {
+            return self
+                .completion
+                .as_mut()
+                .is_some_and(|completion| completion.act(action, cx));
+        }
+        // As a mouse click does. This can change the text back, and then the action is too late.
+        let completing = self.completion.is_some();
+        self.clear_completion(cx.editor);
+        self.texts.get_mut().act(action, cx.editor) || completing
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::{mode, status, Described};
+        use osc508::{Element, Role};
+        let mut texts = self.texts.borrow_mut();
+        texts.keep(editor);
+        let mut focus = String::new();
+        let mut children = Vec::new();
+        for (view, focused) in editor.tree.views() {
+            let element = texts.describe(editor.document(view.doc)?, view, editor.mode());
+            if focused {
+                focus = element.key.clone();
+            }
+            children.push(element);
+        }
+        children.push(status("mode", mode(editor).into()));
+        if let Some((message, _)) = editor.get_status() {
+            children.push(status("message", message.to_string()));
+        }
+        if let Some(info) = &editor.autoinfo {
+            children.push(Element {
+                label: Some(info.title.to_string()),
+                value: Some(info.text.clone()),
+                ..Element::new(Role::Note, "info")
+            });
+        }
+        if let Some(menu) = self
+            .completion
+            .as_ref()
+            .and_then(|completion| completion.describe(editor))
+        {
+            let field = children.iter_mut().find(|child| child.key == focus)?;
+            field.controls = vec![menu.element.key.clone()];
+            field.active_descendant = menu.focus;
+            children.push(menu.element);
+        }
+        Some(Described {
+            element: Element {
+                children,
+                ..Element::new(Role::Group, "editor")
+            },
+            focus: Some(focus),
+        })
+    }
+
     fn handle_event(
         &mut self,
         event: &Event,

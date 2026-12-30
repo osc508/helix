@@ -603,6 +603,99 @@ impl Prompt {
 }
 
 impl Component for Prompt {
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        use osc508::ActionKind;
+        if action.key == "prompt:field" {
+            match &action.kind {
+                ActionKind::SetValue(value) => {
+                    self.set_line(value.clone(), cx.editor);
+                    (self.callback_fn)(cx, &self.line, PromptEvent::Update);
+                }
+                ActionKind::SetSelection(selection) => {
+                    let offset = self.line.char_indices().nth(selection.focus);
+                    self.cursor = offset.map_or(self.line.len(), |(offset, _)| offset);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        // Clicking a completion fills it in, as Tab does. It doesn't run the command.
+        let row = self
+            .completion
+            .iter()
+            .position(|(_, item)| action.key == format!("prompt:{}", item.content));
+        let Some((range, item)) = row.and_then(|row| self.completion.get(row)) else {
+            return false;
+        };
+        self.line.replace_range(range.clone(), &item.content);
+        self.selection = row;
+        self.move_end();
+        true
+    }
+
+    fn describe(&self, _editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::{option, Described};
+        use osc508::{Element, Role};
+        let field = Element {
+            label: Some(match self.prompt.trim() {
+                ":" => "Command".into(),
+                "" => "Filter".into(),
+                other => other.trim_end_matches(':').into(),
+            }),
+            value: Some(self.line.clone()),
+            selection: Some({
+                let caret = self.line[..self.cursor].chars().count();
+                osc508::Selection {
+                    anchor: caret,
+                    focus: caret,
+                }
+            }),
+            expanded: Some(!self.completion.is_empty()),
+            controls: vec!["prompt:list".into()],
+            description: (self.doc_fn)(&self.line).map(|doc| doc.into_owned()),
+            actions: vec![
+                osc508::ActionName::SetValue,
+                osc508::ActionName::SetSelection,
+            ],
+            ..Element::new(Role::Combobox, "prompt:field")
+        };
+        // How many completions fit depends on the size of the screen, so this sends pages of its own.
+        const PAGE: usize = 50;
+        let from = self.selection.unwrap_or(0) / PAGE * PAGE;
+        let children = self
+            .completion
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(PAGE)
+            .map(|(row, (_, item))| {
+                option(
+                    format!("prompt:{}", item.content),
+                    item.content.to_string(),
+                    self.selection == Some(row),
+                    row,
+                    self.completion.len(),
+                )
+            })
+            .collect();
+        let list = Element {
+            label: Some("Completions".into()),
+            children,
+            ..Element::new(Role::Listbox, "prompt:list")
+        };
+        let focus = self
+            .selection
+            .and_then(|row| self.completion.get(row))
+            .map(|(_, item)| format!("prompt:{}", item.content));
+        Some(Described {
+            element: Element {
+                children: vec![field, list],
+                ..Element::new(Role::Group, "prompt")
+            },
+            focus: Some(focus.unwrap_or_else(|| "prompt:field".into())),
+        })
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         let event = match event {
             Event::Paste(data) => {

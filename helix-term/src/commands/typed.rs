@@ -1731,7 +1731,8 @@ fn lsp_workspace_command(
                         move |cx, (ls_id, command), _action| {
                             cx.editor.execute_lsp_command(command.clone(), *ls_id);
                         },
-                    );
+                    )
+                    .with_name("Language server commands");
                     compositor.push(Box::new(overlaid(picker)))
                 },
             ));
