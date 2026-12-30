@@ -47,6 +47,47 @@ impl<T: Item> Component for Select<T> {
         self.options.handle_event(event, cx)
     }
 
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        let Some(option) = action.key.strip_prefix("select:") else {
+            return false;
+        };
+        let key = format!("menu:{option}");
+        self.options
+            .act(&osc508::Action::new(key, action.kind.clone()), cx)
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::Described;
+        use osc508::{Element, Role};
+        // A completion menu can be open behind this, so the keys have to differ from that one's.
+        let rename = |key: String| key.replacen("menu", "select", 1);
+        let mut menu = self.options.describe(editor)?;
+        menu.element.key = rename(menu.element.key);
+        menu.element.label = Some("Choices".into());
+        for option in &mut menu.element.children {
+            option.key = rename(std::mem::take(&mut option.key));
+        }
+        // The first line is the question, and what's below it explains the choices.
+        let mut lines = self
+            .message
+            .contents
+            .lines
+            .iter()
+            .map(String::from)
+            .filter(|line| !line.trim().is_empty());
+        let label = lines.next();
+        let description = lines.collect::<Vec<_>>().join("\n");
+        Some(Described {
+            element: Element {
+                label,
+                description: Some(description).filter(|text| !text.is_empty()),
+                children: vec![menu.element],
+                ..Element::new(Role::AlertDialog, "select:dialog")
+            },
+            focus: menu.focus.map(rename),
+        })
+    }
+
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
         let (message_width, message_height) = self.message.required_size(viewport).unwrap();
         let (menu_width, menu_height) = self.options.required_size(viewport).unwrap();
