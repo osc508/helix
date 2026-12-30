@@ -384,6 +384,14 @@ impl<T: Component> Component for Popup<T> {
         }
     }
 
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        self.contents.act(action, cx)
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<crate::ui::semantics::Described> {
+        self.contents.describe(editor)
+    }
+
     fn id(&self) -> Option<&'static str> {
         Some(self.id)
     }

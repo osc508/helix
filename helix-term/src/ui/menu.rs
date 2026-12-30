@@ -36,6 +36,8 @@ pub struct Menu<T: Item> {
     viewport: (u16, u16),
     recalculate: bool,
     auto_close: bool,
+    /// Where the options were last drawn
+    area: Rect,
 }
 
 impl<T: Item> Menu<T> {
@@ -61,6 +63,7 @@ impl<T: Item> Menu<T> {
             viewport: (0, 0),
             recalculate: true,
             auto_close: false,
+            area: Rect::default(),
         }
     }
 
@@ -324,6 +327,58 @@ impl<T: Item + 'static> Component for Menu<T> {
         EventResult::Ignored(None)
     }
 
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        let row = self
+            .matches
+            .iter()
+            .position(|(index, _)| action.key == format!("menu:{index}"));
+        if row.is_none() {
+            return false;
+        }
+        self.cursor = row;
+        self.adjust_scroll();
+        (self.callback_fn)(cx.editor, self.selection(), MenuEvent::Update);
+        true
+    }
+
+    fn describe(&self, _editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::{option, row_bounds, Described};
+        let rows = self.size.1.max(1) as usize;
+        let children = self
+            .matches
+            .iter()
+            .enumerate()
+            .skip(self.scroll)
+            .take(rows)
+            .map(|(row, (index, _))| {
+                let label = self.options[*index as usize]
+                    .format(&self.editor_data)
+                    .cell_text()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                option(
+                    format!("menu:{index}"),
+                    label,
+                    self.cursor == Some(row),
+                    row,
+                    self.matches.len(),
+                    row_bounds(self.area, row - self.scroll),
+                )
+            })
+            .collect();
+        Some(Described {
+            element: osc508::Element {
+                label: Some("Suggestions".into()),
+                children,
+                ..osc508::Element::new(osc508::Role::Listbox, "menu")
+            },
+            focus: self
+                .cursor
+                .and_then(|row| self.matches.get(row))
+                .map(|(index, _)| format!("menu:{index}")),
+        })
+    }
+
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
         if viewport != self.viewport || self.recalculate {
             self.recalculate_size(viewport);
@@ -333,6 +388,7 @@ impl<T: Item + 'static> Component for Menu<T> {
     }
 
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
+        self.area = area;
         let theme = &cx.editor.theme;
         let style = theme
             .try_get("ui.menu")

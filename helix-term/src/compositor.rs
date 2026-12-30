@@ -66,6 +66,17 @@ pub trait Component: Any + AnyComponent {
         None
     }
 
+    /// Describes the component for assistive technology.
+    fn describe(&self, _editor: &Editor) -> Option<crate::ui::semantics::Described> {
+        None
+    }
+
+    /// Does what assistive technology asked for, and returns whether it did. A click only makes the
+    /// item the current one, and the compositor then presses Enter to choose it.
+    fn act(&mut self, _action: &osc508::Action, _cx: &mut Context) -> bool {
+        false
+    }
+
     fn type_name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
@@ -184,6 +195,42 @@ impl Compositor {
     pub fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         for layer in &mut self.layers {
             layer.render(area, surface, cx);
+        }
+    }
+
+    /// Does what assistive technology asked for, on the frontmost layer only.
+    pub fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        let done = self
+            .layers
+            .last_mut()
+            .is_some_and(|layer| layer.act(action, cx));
+        // A prompt's completions are only filled in.
+        let chosen = action.kind == osc508::ActionKind::Click && !action.key.starts_with("prompt:");
+        if done && chosen {
+            self.handle_event(&Event::Key(crate::key!(Enter)), cx);
+        }
+        done
+    }
+
+    /// Everything on screen, with the focus on the frontmost layer that takes it.
+    pub fn describe(&self, editor: &Editor) -> osc508::Tree {
+        let mut focus = String::new();
+        let mut children = Vec::new();
+        for layer in &self.layers {
+            if let Some(described) = layer.describe(editor) {
+                children.push(described.element);
+                focus = described.focus.unwrap_or(focus);
+            }
+        }
+        let root = osc508::Element {
+            label: Some("Helix".into()),
+            children,
+            ..osc508::Element::new(osc508::Role::Group, "helix")
+        };
+        osc508::Tree {
+            root,
+            focus,
+            ..Default::default()
         }
     }
 

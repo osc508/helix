@@ -39,6 +39,10 @@ pub struct Prompt {
     truncate_end: bool,
     // ---
     completion: Vec<Completion>,
+    /// Where each completion on screen was last drawn, from the first one of the current page
+    completion_areas: Vec<Rect>,
+    /// How many completions fit on a page
+    completion_page: usize,
     selection: Option<usize>,
     history_register: Option<char>,
     history_pos: Option<usize>,
@@ -95,6 +99,8 @@ impl Prompt {
             truncate_start: false,
             truncate_end: false,
             completion: Vec::new(),
+            completion_areas: Vec::new(),
+            completion_page: 1,
             selection: None,
             history_register,
             history_pos: None,
@@ -433,11 +439,13 @@ impl Prompt {
             height,
         );
 
+        self.completion_areas.clear();
         if completion_area.height > 0 && !self.completion.is_empty() {
             let area = completion_area;
             let background = theme.get("ui.menu");
 
             let items = height as usize * cols as usize;
+            self.completion_page = items;
 
             let offset = self
                 .selection
@@ -460,8 +468,11 @@ impl Prompt {
                     completion_color.patch(completion.style)
                 };
 
+                let x = area.x + col * (1 + col_width);
+                self.completion_areas
+                    .push(Rect::new(x, area.y + row, col_width, 1));
                 surface.set_stringn(
-                    area.x + col * (1 + col_width),
+                    x,
                     area.y + row,
                     &completion.content,
                     col_width.saturating_sub(1) as usize,
@@ -603,6 +614,106 @@ impl Prompt {
 }
 
 impl Component for Prompt {
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        use osc508::ActionKind;
+        if action.key == "prompt:field" {
+            match &action.kind {
+                ActionKind::SetValue(value) => {
+                    self.set_line(value.clone(), cx.editor);
+                    (self.callback_fn)(cx, &self.line, PromptEvent::Update);
+                }
+                ActionKind::SetSelection(selection) => {
+                    let offset = self.line.char_indices().nth(selection.focus);
+                    self.cursor = offset.map_or(self.line.len(), |(offset, _)| offset);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        // Clicking a completion fills it in, as Tab does. It doesn't run the command.
+        let row = self
+            .completion
+            .iter()
+            .position(|(_, item)| action.key == format!("prompt:{}", item.content));
+        let Some((range, item)) = row.and_then(|row| self.completion.get(row)) else {
+            return false;
+        };
+        self.line.replace_range(range.clone(), &item.content);
+        self.selection = row;
+        self.move_end();
+        true
+    }
+
+    fn describe(&self, _editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::{bounds, option, Described};
+        use osc508::{Element, Role};
+        let field = Element {
+            label: Some(match self.prompt.trim() {
+                ":" => "Command".into(),
+                "" => "Filter".into(),
+                other => other.trim_end_matches(':').into(),
+            }),
+            value: Some(self.line.clone()),
+            selection: Some({
+                let caret = self.line[..self.cursor].chars().count();
+                osc508::Selection {
+                    anchor: caret,
+                    focus: caret,
+                }
+            }),
+            bounds: bounds(self.line_area),
+            expanded: Some(!self.completion.is_empty()),
+            controls: vec!["prompt:list".into()],
+            description: (self.doc_fn)(&self.line).map(|doc| doc.into_owned()),
+            actions: vec![
+                osc508::ActionName::SetValue,
+                osc508::ActionName::SetSelection,
+            ],
+            ..Element::new(Role::Combobox, "prompt:field")
+        };
+        // Helix shows a page at a time. If the screen has no room for any, some are still sent.
+        let page = match self.completion_areas.len() {
+            0 => 50,
+            _ => self.completion_page,
+        };
+        let from = self.selection.unwrap_or(0) / page * page;
+        let children = self
+            .completion
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(page)
+            .map(|(row, (_, item))| {
+                option(
+                    format!("prompt:{}", item.content),
+                    item.content.to_string(),
+                    self.selection == Some(row),
+                    row,
+                    self.completion.len(),
+                    self.completion_areas
+                        .get(row - from)
+                        .and_then(|area| bounds(*area)),
+                )
+            })
+            .collect();
+        let list = Element {
+            label: Some("Completions".into()),
+            children,
+            ..Element::new(Role::Listbox, "prompt:list")
+        };
+        let focus = self
+            .selection
+            .and_then(|row| self.completion.get(row))
+            .map(|(_, item)| format!("prompt:{}", item.content));
+        Some(Described {
+            element: Element {
+                children: vec![field, list],
+                ..Element::new(Role::Group, "prompt")
+            },
+            focus: Some(focus.unwrap_or_else(|| "prompt:field".into())),
+        })
+    }
+
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
         let event = match event {
             Event::Paste(data) => {

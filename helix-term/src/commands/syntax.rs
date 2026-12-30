@@ -211,6 +211,7 @@ pub fn syntax_symbol_picker(cx: &mut Context) {
             }
         },
     )
+    .with_name("Symbols")
     .with_preview(|_editor, tag| {
         Some((tag.doc.path_or_id()?, Some((tag.start_line, tag.end_line))))
     })
@@ -453,6 +454,7 @@ pub fn syntax_workspace_symbol_picker(cx: &mut Context) {
             }
         },
     )
+    .with_name("Workspace symbols")
     .with_dynamic_query(get_tags, Some(275))
     .with_preview(move |_editor, tag| {
         Some((

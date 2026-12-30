@@ -257,6 +257,12 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
 
     /// Whether to show the preview panel (default true)
     show_preview: bool,
+    /// What the picker lists, for assistive technology
+    name: &'static str,
+    /// Whether the user went to an item since they last typed
+    browsing: bool,
+    /// Where the items were last drawn
+    list_area: Rect,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
 
@@ -388,6 +394,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             query,
             truncate_start: true,
             show_preview: true,
+            name: "Picker",
+            browsing: false,
+            list_area: Rect::default(),
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
             completion_height: 0,
@@ -432,6 +441,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self
     }
 
+    /// Says what the picker lists, for assistive technology.
+    pub fn with_name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
     pub fn with_initial_cursor(mut self, cursor: u32) -> Self {
         self.cursor = cursor;
         self
@@ -466,6 +481,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             // No results, can't move.
             return;
         }
+        self.browsing = true;
 
         match direction {
             Direction::Forward => {
@@ -489,11 +505,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Move the cursor to the first entry
     pub fn to_start(&mut self) {
+        self.browsing = true;
         self.cursor = 0;
     }
 
     /// Move the cursor to the last entry
     pub fn to_end(&mut self) {
+        self.browsing = true;
         self.cursor = self
             .matcher
             .snapshot()
@@ -515,6 +533,16 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             .unwrap_or_else(|| "".into())
     }
 
+    fn item_label(&self, data: &T) -> String {
+        self.columns
+            .iter()
+            .filter(|column| !column.hidden)
+            .map(|column| column.format_text(data, &self.editor_data).into_owned())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn header_height(&self) -> u16 {
         if self.columns.len() > 1 {
             1
@@ -528,6 +556,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 
     fn prompt_handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
+        self.browsing = false;
         if let EventResult::Consumed(_) = self.prompt.handle_event(event, cx) {
             self.handle_prompt_change(matches!(event, Event::Paste(_)));
         }
@@ -747,7 +776,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // -- Render the contents:
         // subtract area of prompt from top
         let inner = inner.clip_top(2);
-        let rows = inner.height.saturating_sub(self.header_height()) as u32;
+        self.list_area = inner.clip_top(self.header_height());
+        let rows = self.list_area.height as u32;
         let offset = self.cursor - (self.cursor % std::cmp::max(1, rows));
         let cursor = self.cursor.saturating_sub(offset);
         let end = offset
@@ -1191,6 +1221,89 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             .with_height(1);
 
         self.prompt.cursor(area, editor)
+    }
+
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        let Some(label) = action.key.strip_prefix("picker:") else {
+            let done = self.prompt.act(action, cx);
+            if done {
+                self.browsing = false;
+                self.handle_prompt_change(false);
+            }
+            return done;
+        };
+        let rows = (self.completion_height as u32).max(1);
+        let offset = self.cursor - self.cursor % rows;
+        let snapshot = self.matcher.snapshot();
+        let end = (offset + rows).min(snapshot.matched_item_count());
+        let row = snapshot
+            .matched_items(offset..end)
+            .position(|item| self.item_label(item.data) == label);
+        let Some(row) = row else {
+            return false;
+        };
+        self.cursor = offset + row as u32;
+        self.browsing = true;
+        true
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<super::semantics::Described> {
+        use super::semantics::{option, row_bounds, status, Described};
+        use osc508::{Element, Role};
+        let mut field = self
+            .prompt
+            .describe(editor)?
+            .element
+            .children
+            .swap_remove(0);
+        let snapshot = self.matcher.snapshot();
+        let (matched, rows) = (
+            snapshot.matched_item_count(),
+            (self.completion_height as u32).max(1),
+        );
+        let offset = self.cursor - self.cursor % rows;
+        let children: Vec<_> = snapshot
+            .matched_items(offset..(offset + rows).min(matched))
+            .enumerate()
+            .map(|(line, item)| {
+                let row = offset as usize + line;
+                let label = self.item_label(item.data);
+                option(
+                    format!("picker:{label}"),
+                    label,
+                    row == self.cursor as usize,
+                    row,
+                    matched as usize,
+                    row_bounds(self.list_area, line),
+                )
+            })
+            .collect();
+        field.active_descendant = children
+            .iter()
+            .find(|item| item.selected == Some(true))
+            .map(|item| item.key.clone());
+        let current = field.active_descendant.clone();
+        field.controls = vec!["picker:list".into()];
+        field.expanded = Some(true);
+        let list = Element {
+            label: Some("Results".into()),
+            children,
+            ..Element::new(Role::Listbox, "picker:list")
+        };
+        let count = status(
+            "picker:count",
+            format!("{matched} of {}", snapshot.item_count()),
+        );
+        Some(Described {
+            element: Element {
+                label: Some(self.name.into()),
+                children: vec![field, count, list],
+                ..Element::new(Role::Dialog, "picker")
+            },
+            focus: current
+                .filter(|_| self.browsing)
+                .or(Some("prompt:field".into())),
+        })
     }
 
     fn required_size(&mut self, (width, height): (u16, u16)) -> Option<(u16, u16)> {

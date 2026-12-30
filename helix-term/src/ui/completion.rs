@@ -484,6 +484,14 @@ impl Component for Completion {
         self.popup.handle_event(event, cx)
     }
 
+    fn act(&mut self, action: &osc508::Action, cx: &mut Context) -> bool {
+        self.popup.act(action, cx)
+    }
+
+    fn describe(&self, editor: &Editor) -> Option<super::semantics::Described> {
+        self.popup.describe(editor)
+    }
+
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {
         self.popup.required_size(viewport)
     }
